@@ -197,10 +197,11 @@ node scripts/testnet-vault-saga.mjs [--scenario both|success|failure] [--out rep
 |-----------|------|----------|-------------|
 | `--scenario` | string | No (default `both`) | `both` (success then failure), `success` or `failure` alone. |
 | `--out` | path | No (default `reports/testnet-vault-saga.json`) | Where the full run report is written. |
+| `--gas-price-gwei` | number | No (default `2`, minimum `1`) | Legacy gas price. Atlantic's base fee is 1 gwei; the node's own suggestion (10 gwei) would cost ten times more. |
 
 ### Prerequisites
 
-- A throwaway Atlantic wallet at `.wallet/atlantic-testnet.json` (git-ignored, test tokens only), funded with a little PHRS from the testnet faucet. The signer refuses any chain but 688689 and stops over a 0.05 PHRS budget.
+- A throwaway Atlantic wallet at `.wallet/atlantic-testnet.json` (git-ignored, test tokens only), funded with about 0.004 PHRS from the testnet faucet (https://port.pharos.xyz/faucet). The run uses about 2.0 million gas at 2 gwei (Atlantic's base fee is 1 gwei), and refuses to start if the wallet cannot cover it, so it never stops halfway. The signer refuses any chain but 688689 and stops over a 0.05 PHRS budget.
 - Foundry: `cast` for sending, `forge` for building TestUSDC and TestVault on demand.
 - Never use a real key, and never point this runner at mainnet: the signer and the test contracts both exist to make that impossible by construction, not by care.
 

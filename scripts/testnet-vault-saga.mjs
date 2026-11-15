@@ -33,7 +33,7 @@
 //   node scripts/testnet-vault-saga.mjs --scenario success --out reports/testnet-vault-saga.json
 //
 // Writes reports/testnet-vault-saga.json. Needs .wallet/atlantic-testnet.json
-// with a little PHRS (faucet: https://testnet.pharosnetwork.xyz) and Foundry
+// with a little PHRS (faucet: https://port.pharos.xyz/faucet; the run needs about 0.004 PHRS at the default 2 gwei) and Foundry
 // (cast for sending, forge for building the contracts on demand).
 
 import { writeFileSync } from 'node:fs';
@@ -48,6 +48,11 @@ import { encodeAddress } from '../lib/abi.js';
 const arg = (name, dflt) => { const i = process.argv.indexOf(`--${name}`); return i > -1 ? process.argv[i + 1] : dflt; };
 const scenarioArg = arg('scenario', 'both');
 const outPath = arg('out', 'reports/testnet-vault-saga.json');
+// Atlantic's base fee is 1 gwei, and a legacy transaction at 1 gwei is mined (tested). The node's suggested price is 10 gwei,
+// which would make this run ten times dearer for no benefit. 2 gwei keeps a safe margin over the base fee.
+const GAS_PRICE = BigInt(Math.round(Number(arg('gas-price-gwei', '2')) * 1e9));
+const FEES = { legacy: true, gasPrice: GAS_PRICE.toString() };
+if (GAS_PRICE < 1_000_000_000n) { console.error('error: --gas-price-gwei must be at least 1 (Atlantic rejects anything below its 1 gwei base fee)'); process.exit(2); }
 if (!['both', 'success', 'failure'].includes(scenarioArg)) {
   console.error('error: --scenario must be one of both, success, failure');
   process.exit(2);
@@ -75,7 +80,14 @@ const wallet = signer.wallet.address.toLowerCase();
 const head0 = Number(BigInt(await signer.rpc('eth_blockNumber')));
 const balance0 = await signer.balance();
 const nonce0 = Number(BigInt(await signer.rpc('eth_getTransactionCount', [signer.wallet.address, 'latest'])));
-log(`Atlantic head ${head0}, wallet ${signer.wallet.address}, ${phrs(balance0)}`);
+log(`Atlantic head ${head0}, wallet ${signer.wallet.address}, ${phrs(balance0)}, gas price ${Number(GAS_PRICE) / 1e9} gwei`);
+// The whole run uses about 2.0 million gas. Refuse to start rather than deploy the contracts and stop halfway.
+const NEED_WEI = 2_150_000n * GAS_PRICE;
+if (balance0 < NEED_WEI) {
+  console.error(`error: this run needs about ${phrs(NEED_WEI)} for gas at ${Number(GAS_PRICE) / 1e9} gwei and the wallet holds ${phrs(balance0)}.`);
+  console.error(`Send test PHRS to ${signer.wallet.address} (faucet: https://port.pharos.xyz/faucet) and run it again. Nothing was sent.`);
+  process.exit(1);
+}
 
 // ---- chain reads pinned to the block that mined our last transaction ----------
 // The Atlantic RPC can be a block or two behind the node that mined a
@@ -105,17 +117,17 @@ const io = { call: (to, data) => pinnedCall(to, data) };
 // constructor argument is appended ABI-encoded to the creation code itself:
 // one 32-byte word holding the token address. That is the standard EVM
 // layout for a single-address constructor, not a shortcut.
-const tokenDeploy = noteMined(await signer.send({ label: 'deploy TestUSDC', to: null, create: testUsdcBytecode(), gas: 1_500_000 }));
+const tokenDeploy = noteMined(await signer.send({ label: 'deploy TestUSDC', to: null, create: testUsdcBytecode(), gas: 1_500_000, fees: FEES }));
 const token = tokenDeploy.contractAddress.toLowerCase();
 await sleep(4000); // a new contract is invisible to a node a block or two behind the one that mined it
 const vaultCode = testVaultBytecode().replace(/^0x/, '') + encodeAddress(token);
-const vaultDeploy = noteMined(await signer.send({ label: 'deploy TestVault', to: null, create: '0x' + vaultCode, gas: 1_000_000 }));
+const vaultDeploy = noteMined(await signer.send({ label: 'deploy TestVault', to: null, create: '0x' + vaultCode, gas: 1_000_000, fees: FEES }));
 const vault = vaultDeploy.contractAddress.toLowerCase();
 await sleep(4000);
 log(`TestUSDC ${token}, TestVault ${vault} (asset ${token})`);
 
 const mintSel = selectorOf('mint(address,uint256)');
-noteMined(await signer.send({ label: 'mint TestUSDC to the wallet', to: token, data: mintSel + encodeAddress(wallet) + word(MINT), gas: 200_000 }));
+noteMined(await signer.send({ label: 'mint TestUSDC to the wallet', to: token, data: mintSel + encodeAddress(wallet) + word(MINT), gas: 200_000, fees: FEES }));
 
 
 // ---- a real executor: no injected faults --------------------------------------
@@ -147,7 +159,7 @@ function realExec(scenario) {
         if (gas < 100_000) gas = 100_000;
         if (gas > 1_000_000) gas = 1_000_000;
       } catch { log(`  estimate failed for ${tagFor(tx)}; using the ${gas.toLocaleString('en-US')} fallback so it can revert on chain`); }
-      const t = noteMined(await signer.send({ label: `${scenario}: ${tagFor(tx)}`, to: tx.to, data: tx.data, gas }));
+      const t = noteMined(await signer.send({ label: `${scenario}: ${tagFor(tx)}`, to: tx.to, data: tx.data, gas, fees: FEES }));
       sent.push({ tag: tagFor(tx), hash: t.hash, status: t.status, blockNumber: t.blockNumber, gasUsed: t.gasUsed, to: t.to });
       return t.hash;
     },
