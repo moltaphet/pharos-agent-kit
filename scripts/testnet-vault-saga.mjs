@@ -77,40 +77,46 @@ const balance0 = await signer.balance();
 const nonce0 = Number(BigInt(await signer.rpc('eth_getTransactionCount', [signer.wallet.address, 'latest'])));
 log(`Atlantic head ${head0}, wallet ${signer.wallet.address}, ${phrs(balance0)}`);
 
+// ---- chain reads pinned to the block that mined our last transaction ----------
+// The Atlantic RPC can be a block or two behind the node that mined a
+// transaction, so an eth_call at "latest" right after a receipt can still show
+// the old state and make a correct step look failed (the engine treats a failed
+// state check as permanent and would undo a step that worked). Two matching
+// reads one second apart cannot rule that out, because both can be stale. So
+// every read is pinned to the block that mined the most recent transaction: a
+// node that has not reached that block cannot answer, and one that has answers
+// with exactly the state after our transaction. Nothing else writes to these
+// contracts during the run, so that state is the right one.
+let minedBlock = 0;
+const noteMined = (tx) => { if (tx?.blockNumber > minedBlock) minedBlock = tx.blockNumber; return tx; };
+async function pinnedCall(to, data) {
+  let last;
+  for (let i = 0; i < 30; i++) {
+    try { return await signer.rpc('eth_call', [{ to, data }, minedBlock > 0 ? '0x' + minedBlock.toString(16) : 'latest']); }
+    catch (err) { last = err; await sleep(1000); } // "block not found yet": wait for the node to catch up
+  }
+  throw new Error(`could not read the state at block ${minedBlock}: ${last?.message ?? 'no answer'}`);
+}
+const io = { call: (to, data) => pinnedCall(to, data) };
+
 // ---- deploy the test contracts ------------------------------------------------
 // The vault's constructor takes the asset address. cast's --create path in
 // lib/testnet-signer.js takes a single creation-code argument, so the
 // constructor argument is appended ABI-encoded to the creation code itself:
 // one 32-byte word holding the token address. That is the standard EVM
 // layout for a single-address constructor, not a shortcut.
-const tokenDeploy = await signer.send({ label: 'deploy TestUSDC', to: null, create: testUsdcBytecode(), gas: 1_500_000 });
+const tokenDeploy = noteMined(await signer.send({ label: 'deploy TestUSDC', to: null, create: testUsdcBytecode(), gas: 1_500_000 }));
 const token = tokenDeploy.contractAddress.toLowerCase();
 await sleep(4000); // a new contract is invisible to a node a block or two behind the one that mined it
 const vaultCode = testVaultBytecode().replace(/^0x/, '') + encodeAddress(token);
-const vaultDeploy = await signer.send({ label: 'deploy TestVault', to: null, create: '0x' + vaultCode, gas: 1_000_000 });
+const vaultDeploy = noteMined(await signer.send({ label: 'deploy TestVault', to: null, create: '0x' + vaultCode, gas: 1_000_000 }));
 const vault = vaultDeploy.contractAddress.toLowerCase();
 await sleep(4000);
 log(`TestUSDC ${token}, TestVault ${vault} (asset ${token})`);
 
 const mintSel = selectorOf('mint(address,uint256)');
-await signer.send({ label: 'mint TestUSDC to the wallet', to: token, data: mintSel + encodeAddress(wallet) + word(MINT), gas: 200_000 });
+noteMined(await signer.send({ label: 'mint TestUSDC to the wallet', to: token, data: mintSel + encodeAddress(wallet) + word(MINT), gas: 200_000 }));
 
-// ---- chain reads that wait for the chain to settle ----------------------------
-// The Atlantic RPC can be a block or two behind the node that mined a
-// transaction, so a single eth_call right after a receipt can still show the
-// old state and make a correct step look failed. Read until two consecutive
-// reads agree (or 12 s pass), then return the settled value.
-async function settledCall(to, data) {
-  let prev = null;
-  for (let i = 0; i < 12; i++) {
-    const cur = await signer.rpc('eth_call', [{ to, data }, 'latest']);
-    if (prev !== null && cur === prev) return cur;
-    prev = cur;
-    await sleep(1000);
-  }
-  return prev;
-}
-const io = { call: (to, data) => settledCall(to, data) };
 
 // ---- a real executor: no injected faults --------------------------------------
 const SEL = { approve: '0x095ea7b3', transfer: '0xa9059cbb', deposit: '0x6e553f65', redeem: '0xba087652' };
@@ -141,7 +147,7 @@ function realExec(scenario) {
         if (gas < 100_000) gas = 100_000;
         if (gas > 1_000_000) gas = 1_000_000;
       } catch { log(`  estimate failed for ${tagFor(tx)}; using the ${gas.toLocaleString('en-US')} fallback so it can revert on chain`); }
-      const t = await signer.send({ label: `${scenario}: ${tagFor(tx)}`, to: tx.to, data: tx.data, gas });
+      const t = noteMined(await signer.send({ label: `${scenario}: ${tagFor(tx)}`, to: tx.to, data: tx.data, gas }));
       sent.push({ tag: tagFor(tx), hash: t.hash, status: t.status, blockNumber: t.blockNumber, gasUsed: t.gasUsed, to: t.to });
       return t.hash;
     },

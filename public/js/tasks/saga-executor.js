@@ -115,9 +115,11 @@ export function mount(root, { params }) {
     </form>
     <div class="chips" role="group" aria-label="Examples">${EXAMPLES.map(([v, l]) => `<button type="button" class="chip" data-sc="${v}">${esc(l)}</button>`).join('')}</div>
     <div id="out" class="out" aria-live="polite"><div class="idle">Pick a scenario and press “Run for real”. A new machine starts, forks Pharos mainnet, and the transactions appear here one by one.</div></div>
+    <div data-slot="testnet-vault"></div>
     <div data-slot="testnet"></div>
     <div id="log"></div>`;
 
+  mountTestnet(root.querySelector('[data-slot=testnet-vault]'), { slug: 'saga-executor', kind: 'vault-saga' });
   mountTestnet(root.querySelector('[data-slot=testnet]'), { slug: 'saga-executor', kind: 'saga' });
   const out = $('#out', root);
   const go = $('#go', root);

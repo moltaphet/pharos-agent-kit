@@ -130,18 +130,37 @@ function sagaView(rec, ver) {
     <p class="muted">Check it yourself: <code>cast call ${esc(rec.ledger.address)} "balance(uint256)(uint256)" &lt;id&gt; --rpc-url ${esc(rec.network.rpc)}</code>. The ids are in <a href="https://github.com/moltaphet/pharos-agent-kit/blob/main/reports/testnet-saga.json" target="_blank" rel="noopener">reports/testnet-saga.json</a>.</p>`;
 }
 
+export function vaultSagaView(rec, ver) {
+  const addr = (a) => `<a href="${EXPLORER}/address/${esc(a)}" target="_blank" rel="noopener"><code>${esc(a)}</code></a>`;
+  const setup = rec.transactions.filter((t) => !String(t.label).startsWith('vault-saga:'));
+  const rowOf = (t) => [esc(t.tag), txLink(t.hash, ver), pill(t.status, t.status === 'success' ? 'ok' : 'warn'), n(t.blockNumber), n(t.gasUsed)];
+  const scenario = (s) => `
+    <h4 class="list-h">${esc(s.title)} ${pill(s.status, s.status === 'completed' || s.status === 'compensated' ? 'ok' : 'bad')}</h4>
+    ${table(['Step', 'Transaction', 'Result', 'Block', 'Gas used'], s.transactions.map(rowOf))}
+    ${s.key === 'failure' ? '<p class="muted">The reverted transaction is the failure itself: the saga sent the shares to the zero address and the token refused. It is mined and costs gas, and the saga then undid the deposit and the approval with two more real transactions.</p>' : ''}
+    ${s.checks.map((c) => `<p class="check ${c.ok ? 'ok' : 'bad'}">${c.ok ? '✓' : '✗'} ${esc(c.what)}</p>`).join('')}`;
+  return `
+    <p class="muted">The mainnet vault does not exist on Atlantic, so this run deployed a test token ${addr(rec.token.address)} and a 1:1 test vault ${addr(rec.vault.address)} first. The engine, the step order, the state checks and the compensations are the ones the fork run uses. <b>No fault is injected</b>: the forced failure is a real revert.</p>
+    <p class="check ${rec.summary.passed === rec.summary.checks ? 'ok' : 'bad'}">${rec.summary.passed === rec.summary.checks ? '✓' : '✗'} <b>${rec.summary.passed} of ${rec.summary.checks} checks passed</b> on ${rec.transactions.length} real transactions.</p>
+    <h4 class="list-h">Setup</h4>
+    ${table(['Transaction', 'Hash', 'Result'], setup.map((t) => [esc(t.label), txLink(t.hash, ver), pill(t.status, t.status === 'success' ? 'ok' : 'warn')]))}
+    ${rec.scenarios.map(scenario).join('')}`;
+}
+
 export function mountTestnet(el, { slug, kind }) {
-  el.innerHTML = '<section class="card tn"><h3>Real transactions on Pharos Atlantic testnet</h3><div class="idle" data-role="body">Reading every recorded transaction back from the chain…</div></section>';
+  el.innerHTML = `<section class="card tn"><h3>${kind === 'vault-saga' ? 'The vault saga on Pharos Atlantic testnet: a full success and a forced failure with recovery' : 'Real transactions on Pharos Atlantic testnet'}</h3><div class="idle" data-role="body">Reading every recorded transaction back from the chain…</div></section>`;
   const body = el.querySelector('[data-role=body]');
-  api('run', { slug, real: 'testnet' })
+  api('run', { slug, real: kind === 'vault-saga' ? 'testnet-vault' : 'testnet' })
     .then(({ data }) => {
       const { report: rec, verification: ver } = data.testnet;
       const extra = data.testnet;
       body.classList.remove('idle');
-      const script = kind === 'guardian' ? 'testnet-guardian' : kind === 'gatekeeper' ? 'testnet-gatekeeper' : kind === 'saga' ? 'testnet-saga' : 'testnet-run';
-      body.innerHTML = header(rec, ver) + (kind === 'saga' ? sagaView(rec, ver) : kind === 'batch' ? batchView(rec, ver) : kind === 'guardian' ? guardianView(rec, ver) : kind === 'gatekeeper' ? gatekeeperView(rec, ver, extra) : dryRunView(rec, ver)) + `<p class="muted">Re-run it yourself with your own funded testnet key: <code>node scripts/${script}.mjs --live</code> (a rehearsal on a free local fork is the default).</p>`;
+      const script = kind === 'guardian' ? 'testnet-guardian' : kind === 'gatekeeper' ? 'testnet-gatekeeper' : kind === 'saga' ? 'testnet-saga' : kind === 'vault-saga' ? 'testnet-vault-saga' : 'testnet-run';
+      body.innerHTML = header(rec, ver) + (kind === 'saga' ? sagaView(rec, ver) : kind === 'vault-saga' ? vaultSagaView(rec, ver) : kind === 'batch' ? batchView(rec, ver) : kind === 'guardian' ? guardianView(rec, ver) : kind === 'gatekeeper' ? gatekeeperView(rec, ver, extra) : dryRunView(rec, ver)) + (kind === 'vault-saga' ? '<p class="muted">Re-run it yourself with your own funded testnet wallet: <code>node scripts/testnet-vault-saga.mjs</code> (it deploys the two test contracts first and always sends real Atlantic transactions).</p>' : `<p class="muted">Re-run it yourself with your own funded testnet key: <code>node scripts/${script}.mjs --live</code> (a rehearsal on a free local fork is the default).</p>`);
     })
     .catch((err) => {
+      // The vault saga card appears only once a real Atlantic run has written its report; until then it says nothing.
+      if (kind === 'vault-saga' && /not been recorded/.test(err.message)) { el.innerHTML = ''; return; }
       body.classList.remove('idle');
       body.innerHTML = `<p class="error">${esc(err.message)}</p>`;
     });
